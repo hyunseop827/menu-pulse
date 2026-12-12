@@ -24,8 +24,10 @@ typedef void (^MPRefreshDueHandler)(MPRefreshMetric dueMetrics);
 
 - (instancetype)init NS_UNAVAILABLE;
 - (instancetype)initWithDueHandler:(MPRefreshDueHandler)dueHandler;
+/// The due handler runs on the main thread, from a timer in the main run
+/// loop's common modes, so samples keep arriving while a modal alert or a
+/// menu is open. Create and use the scheduler on the main thread.
 - (instancetype)initWithClock:(id<MPMonotonicClock>)clock
-                 callbackQueue:(dispatch_queue_t)callbackQueue
                     dueHandler:(MPRefreshDueHandler)dueHandler NS_DESIGNATED_INITIALIZER;
 
 @property(nonatomic) MPRefreshMetric activeMetrics;
@@ -38,7 +40,7 @@ typedef void (^MPRefreshDueHandler)(MPRefreshMetric dueMetrics);
 - (void)stop;
 
 /// Evaluates deadlines immediately, updates the last-sampled timestamps for due metrics,
-/// invokes the due handler, and rearms the one-shot timer when running.
+/// invokes the due handler, and moves the timer to the next deadline when running.
 - (MPRefreshMetric)processDueMetrics;
 
 /// Moves the next CPU deadline to one second from now. Call this after the CPU

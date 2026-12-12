@@ -4,12 +4,14 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TEST_DIR="$(mktemp -d -t menu-pulse-benchmark-tests)"
 BENCHMARK_SCRIPT_PID=""
+BENCHMARK_BUNDLE_ID="dev.hyunseop.MenuPulse.Benchmark"
 
 cleanup() {
   if [[ -n "$BENCHMARK_SCRIPT_PID" ]]; then
     kill -TERM "$BENCHMARK_SCRIPT_PID" 2>/dev/null || true
     wait "$BENCHMARK_SCRIPT_PID" 2>/dev/null || true
   fi
+  defaults delete "$BENCHMARK_BUNDLE_ID" >/dev/null 2>&1 || true
   rm -r -- "$TEST_DIR"
 }
 trap cleanup EXIT
@@ -18,11 +20,22 @@ trap 'exit 143' TERM
 
 fail() { echo "BenchmarkTests: $*" >&2; exit 1; }
 
-mkdir -p "$TEST_DIR/Temp" "$TEST_DIR/Home"
+mkdir -p "$TEST_DIR/Temp" "$TEST_DIR/Home" "$TEST_DIR/bin"
+
+# The benchmark removes the preferences of its measured copy with `defaults`.
+# That copy normally saves none, and `defaults delete` leaves an empty domain
+# that still reads without an error, so the result cannot be checked. A
+# stand-in records the call instead; the real removal happens in cleanup above.
+cat > "$TEST_DIR/bin/defaults" <<'STAND_IN'
+#!/bin/bash
+printf '%s\n' "$*" >> "$DEFAULTS_LOG"
+STAND_IN
+chmod +x "$TEST_DIR/bin/defaults"
 
 # Watch the real run so the test checks the identity of the executable that is
 # measured, as well as successful output and cleanup of its temporary files.
 TMPDIR="$TEST_DIR/Temp/" CFFIXED_USER_HOME="$TEST_DIR/Home" \
+  PATH="$TEST_DIR/bin:$PATH" DEFAULTS_LOG="$TEST_DIR/defaults.log" \
   RESULTS_DIR="$TEST_DIR/Saved results" \
   WARMUP=0 DURATION=2 INTERVAL=1 ALL_METRICS=0 \
   SHOW_CPU=1 SHOW_RAM=1 SHOW_TEMPERATURE=0 SHOW_DISK=0 CPU_RAM_REFRESH_INTERVAL=3 \
@@ -41,8 +54,8 @@ shopt -s nullglob
 APPS=("$TEST_DIR"/Temp/menu-pulse-benchmark.*/Build/"Menu Pulse.app")
 [[ "${#APPS[@]}" == 1 ]] || fail 'expected one temporary benchmark app'
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${APPS[0]}/Contents/Info.plist")" \
-  == dev.hyunseop.MenuPulse.Benchmark ]] || fail 'benchmark shares the installed app identity'
-codesign --verify --strict "${APPS[0]}"
+  == "$BENCHMARK_BUNDLE_ID" ]] || fail 'benchmark shares the installed app identity'
+codesign --verify --strict "${APPS[0]}" || fail 'benchmark app signature is invalid'
 MEASURED_PID="$(awk '/^Benchmark PID:/ {print $3}' "$TEST_DIR/output.log")"
 wait "$BENCHMARK_SCRIPT_PID" || { cat "$TEST_DIR/output.log" >&2; fail 'benchmark failed'; }
 BENCHMARK_SCRIPT_PID=""
@@ -50,7 +63,10 @@ grep -q '^CPU sample average:' "$TEST_DIR/output.log" || fail 'CPU results missi
 grep -q '^RSS average:' "$TEST_DIR/output.log" || fail 'memory results missing'
 if kill -0 "$MEASURED_PID" 2>/dev/null; then fail 'measured process was left running'; fi
 REMAINING=("$TEST_DIR"/Temp/*)
-[[ "${#REMAINING[@]}" == 0 ]] || fail 'temporary build or preferences were left behind'
+[[ "${#REMAINING[@]}" == 0 ]] || fail 'temporary build output was left behind'
+# Preferences are stored outside the temporary folders, under the benchmark's own identifier.
+grep -Fqx "delete $BENCHMARK_BUNDLE_ID" "$TEST_DIR/defaults.log" 2>/dev/null ||
+  fail 'benchmark did not remove the preferences of its measured copy'
 
 RESULTS=("$TEST_DIR/Saved results"/run-*)
 [[ "${#RESULTS[@]}" == 1 ]] || fail 'expected one saved benchmark run'

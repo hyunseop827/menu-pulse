@@ -103,6 +103,23 @@ static void MPTestTemperatureCooldownCalculation(void) {
              @"a regressed clock should not bypass the temperature cooldown");
 }
 
+static void MPTestTemperatureSensorListLifetime(void) {
+    MPAssert(MPTemperatureSensorListLifetime == 3600.0,
+             @"sensors should be listed again after an hour");
+    MPAssert(!MPTemperatureSensorListIsCurrent(100.0, NAN),
+             @"a list that was never loaded should not be current");
+    MPAssert(MPTemperatureSensorListIsCurrent(100.0, 100.0) &&
+             MPTemperatureSensorListIsCurrent(3699.999, 100.0),
+             @"a sensor list should be reused for an hour");
+    MPAssert(!MPTemperatureSensorListIsCurrent(3700.0, 100.0),
+             @"a sensor list should expire after an hour, which lets excluded sensors back in");
+}
+
+static void MPTestTemperatureInterface(void) {
+    MPAssert(MPTemperatureInterfaceIsAvailable(),
+             @"this macOS should still have the private IOKit functions that read temperatures");
+}
+
 static void MPTestTemperatureSensorFilter(void) {
     MPAssert(MPTemperatureSensorIsExcluded(@"gas gauge battery"),
              @"battery gauges should not count as component temperatures");
@@ -125,6 +142,8 @@ int main(void) {
         MPTestMemoryRange();
         MPTestDiskSnapshot();
         MPTestTemperatureCooldownCalculation();
+        MPTestTemperatureSensorListLifetime();
+        MPTestTemperatureInterface();
         MPTestTemperatureSensorFilter();
 
         if (MPFailureCount > 0) {

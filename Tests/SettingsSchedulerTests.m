@@ -227,7 +227,6 @@ static MPRefreshScheduler *MPMakeScheduler(MPFakeMonotonicClock *clock,
                                            NSMutableArray<NSNumber *> *callbacks) {
     return [[MPRefreshScheduler alloc]
         initWithClock:clock
-        callbackQueue:dispatch_get_main_queue()
         dueHandler:^(MPRefreshMetric metrics) {
             [callbacks addObject:@(metrics)];
         }];
@@ -647,13 +646,55 @@ static void MPTestSchedulerTimerFires(void) {
     [scheduler start];
     MPAssert(callbackCount == 1, @"starting should sample immediately");
 
-    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3.0];
-    while (callbackCount < 2 && deadline.timeIntervalSinceNow > 0) {
+    // The second sample was scheduled by start, the third from inside the
+    // timer's own callback, which is how every later one is scheduled.
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:8.0];
+    while (callbackCount < 3 && deadline.timeIntervalSinceNow > 0) {
         [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode
                               beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
     }
-    MPAssert(callbackCount == 2 && callbacksWereOnMainThread,
-             @"the real dispatch timer should deliver the next sample on the main queue");
+    MPAssert(callbackCount == 3 && callbacksWereOnMainThread,
+             @"the real timer should keep delivering samples on the main thread");
+    [scheduler stop];
+}
+
+static void MPTestSchedulerTimerFiresDuringModalRunLoop(void) {
+    // Sparkle shows "You're up to date" with a modal alert from a block on the
+    // main dispatch queue. That queue delivers nothing until the alert closes,
+    // while the alert's run loop keeps serving the common modes.
+    CFStringRef modalMode = CFSTR("MPTestModalRunLoopMode");
+    CFRunLoopAddCommonMode(CFRunLoopGetMain(), modalMode);
+
+    __block NSUInteger callbackCount = 0;
+    MPRefreshScheduler *scheduler = [[MPRefreshScheduler alloc]
+        initWithDueHandler:^(MPRefreshMetric metrics) {
+            (void)metrics;
+            callbackCount += 1;
+        }];
+    scheduler.cpuRAMRefreshIntervalSeconds = 1.0;
+    scheduler.activeMetrics = MPRefreshMetricCPU;
+    [scheduler start];
+
+    __block BOOL modalFinished = NO;
+    __block NSUInteger samplesDuringModal = 0;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSUInteger countBefore = callbackCount;
+        // The next sample is due after one second; the rest is room for a busy machine.
+        CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + 6.0;
+        while (callbackCount == countBefore && CFAbsoluteTimeGetCurrent() < deadline) {
+            CFRunLoopRunInMode(modalMode, 0.05, true);
+        }
+        samplesDuringModal = callbackCount - countBefore;
+        modalFinished = YES;
+    });
+
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:10.0];
+    while (!modalFinished && deadline.timeIntervalSinceNow > 0) {
+        [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode
+                              beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    }
+    MPAssert(modalFinished && samplesDuringModal > 0,
+             @"samples should keep arriving while a main-queue block runs a modal run loop");
     [scheduler stop];
 }
 
@@ -703,6 +744,7 @@ int main(void) {
         MPTestSchedulerLateCPUActivationRejoinsRAMCadence();
         MPTestSchedulerLeewayAndExplicitSamples();
         MPTestSchedulerTimerFires();
+        MPTestSchedulerTimerFiresDuringModalRunLoop();
 
         if (MPFailureCount > 0) {
             fprintf(stderr, "%lu settings/scheduler test(s) failed\n",

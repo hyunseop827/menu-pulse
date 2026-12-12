@@ -49,12 +49,17 @@ done
 [[ "$(plist LSUIElement)" == true ]] || fail 'LSUIElement must stay true'
 
 # The embedded framework: the pinned release, without the XPC services that
-# only sandboxed apps use, found through the app's rpath.
+# only sandboxed apps use and without the headers only a compiler reads, found
+# through the app's rpath.
 sparkle_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
   "$FRAMEWORK/Versions/B/Resources/Info.plist" 2>/dev/null || true)"
-[[ "$sparkle_version" == 2.10.0 ]] || fail "Sparkle.framework version is '$sparkle_version', expected 2.10.0"
-[[ ! -e "$FRAMEWORK/XPCServices" && ! -e "$FRAMEWORK/Versions/B/XPCServices" ]] ||
-  fail 'Sparkle.framework still contains XPCServices'
+[[ "$sparkle_version" == 2.10.1 ]] || fail "Sparkle.framework version is '$sparkle_version', expected 2.10.1"
+# -L also catches a symbolic link whose target was removed.
+for part in XPCServices Headers PrivateHeaders Modules; do
+  for path in "$FRAMEWORK/$part" "$FRAMEWORK/Versions/B/$part"; do
+    [[ ! -e "$path" && ! -L "$path" ]] || fail "Sparkle.framework still contains ${path#"$FRAMEWORK/"}"
+  done
+done
 [[ -x "$FRAMEWORK/Versions/B/Autoupdate" && -d "$FRAMEWORK/Versions/B/Updater.app" ]] ||
   fail 'Sparkle.framework is missing Autoupdate or Updater.app'
 otool -l "$APP/Contents/MacOS/MenuPulse" | grep -A2 LC_RPATH | grep -q '@executable_path/../Frameworks' ||
@@ -62,7 +67,7 @@ otool -l "$APP/Contents/MacOS/MenuPulse" | grep -A2 LC_RPATH | grep -q '@executa
 otool -L "$APP/Contents/MacOS/MenuPulse" | grep -q '@rpath/Sparkle.framework/Versions/B/Sparkle' ||
   fail 'the app does not link Sparkle.framework'
 [[ -s "$APP/Contents/Resources/ThirdPartyNotices.txt" ]] &&
-  grep -q 'Sparkle 2.10.0' "$APP/Contents/Resources/ThirdPartyNotices.txt" ||
+  grep -q 'Sparkle 2.10.1' "$APP/Contents/Resources/ThirdPartyNotices.txt" ||
   fail "ThirdPartyNotices.txt is missing Sparkle's license"
 
 # Signing: ad hoc with the hardened runtime, inside out. The app's only

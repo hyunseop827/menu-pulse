@@ -40,6 +40,7 @@ static NSUInteger MPLegacyMigrationCallCount = 0;
 - (void)requestTemperatureRead;
 - (void)releaseTemperatureReaderIfDisabled;
 - (void)handleOpenAtLoginPromptIfNeeded;
+- (void)scheduleOpenAtLoginPrompt;
 - (void)refreshLoginStateFromSystem;
 - (BOOL)areScreensAsleep;
 - (void)refreshMetrics:(MPRefreshMetric)metrics;
@@ -184,6 +185,7 @@ static void MPCompleteRead(MPFakeTemperatureReader *reader,
 @property(nonatomic) BOOL lastRequestedState;
 @property(nonatomic) NSUInteger openSettingsCount;
 @property(nonatomic) BOOL autoCompletes;
+@property(nonatomic) BOOL fakeReadOnlyLocation;
 @property(nonatomic) NSUInteger statusReadCount;
 @property(nonatomic, strong) NSMutableArray<NSNumber *> *pendingStates;
 @property(nonatomic, strong) NSMutableArray<MPLoginItemUpdateCompletion> *pendingCompletions;
@@ -233,6 +235,9 @@ static void MPCompleteRead(MPFakeTemperatureReader *reader,
 - (void)openSystemSettings {
     self.openSettingsCount += 1;
 }
+- (BOOL)canRegisterAtCurrentLocation {
+    return !self.fakeReadOnlyLocation;
+}
 @end
 
 @interface MPAsyncTrackingLoginItemManager : MPLoginItemManager
@@ -256,6 +261,34 @@ static void MPCompleteRead(MPFakeTemperatureReader *reader,
         self.allOperationsOffMainThread &= !NSThread.isMainThread;
         [self.performedStates addObject:@(enabled)];
     }
+    return YES;
+}
+@end
+
+@interface MPLoginItemManager (UITesting)
+- (BOOL)performSetEnabled:(BOOL)enabled;
+@end
+
+// The real manager at a chosen place, without ServiceManagement.
+@interface MPLocatedLoginItemManager : MPLoginItemManager
+- (instancetype)initWithBundleURL:(NSURL *)bundleURL;
+@property(nonatomic, strong) NSURL *locatedBundleURL;
+@property(nonatomic) NSUInteger registerCount;
+@end
+
+@implementation MPLocatedLoginItemManager
+- (instancetype)initWithBundleURL:(NSURL *)bundleURL {
+    self = [super initWithLegacyMigrationEnabled:NO];
+    if (self) {
+        _locatedBundleURL = bundleURL;
+    }
+    return self;
+}
+- (NSURL *)bundleURL {
+    return self.locatedBundleURL;
+}
+- (BOOL)performRegisterModernLoginItem {
+    self.registerCount += 1;
     return YES;
 }
 @end
@@ -492,6 +525,8 @@ static void MPTestStatusRowsAndTooltip(MPMenuPulse *pulse) {
     pulse.settingsStore.showCPU = NO;
     MPAssert([[pulse statusRows] isEqualToArray:@[@"PULSE"]],
              @"all metrics off should display PULSE");
+    MPAssert([[pulse statusTooltip] containsString:@"No metrics enabled"],
+             @"the tooltip should say when every metric is off");
 
     pulse.settingsStore.showCPU = YES;
     pulse.settingsStore.showRAM = YES;
@@ -544,6 +579,20 @@ static void MPTestStatusRowsAndTooltip(MPMenuPulse *pulse) {
              @"the disk tooltip should identify the home volume");
     MPAssert([tooltip containsString:@"(every 3 minutes)"],
              @"the disk tooltip should format intervals in minutes");
+    // The size is written the way this Mac's language writes it.
+    NSString *freeSpace = [NSByteCountFormatter
+        stringFromByteCount:50LL * 1000LL * 1000LL * 1000LL
+                 countStyle:NSByteCountFormatterCountStyleFile];
+    MPAssert([freeSpace containsString:@"50"] &&
+             [tooltip containsString:[NSString stringWithFormat:@"50%%, %@ free (every", freeSpace]],
+             @"the disk tooltip should show the free space of the home volume");
+    MPAssert(![tooltip containsString:@"No metrics enabled"] &&
+             ![tooltip containsString:@"Monitoring paused"],
+             @"the tooltip should not mention states that do not apply");
+    pulse.cachedDiskAvailableBytes = nil;
+    MPAssert([[pulse statusTooltip] containsString:@"50%, -- free (every"],
+             @"unknown free space should keep its place in the disk tooltip");
+    pulse.cachedDiskAvailableBytes = @(50LL * 1000LL * 1000LL * 1000LL);
 
     pulse.settingsStore.temperatureUnit = MPTemperatureUnitFahrenheit;
     MPAssert([[pulse statusTooltip] containsString:@"TEMP (hottest sensor): 126\u00B0F"],
@@ -748,7 +797,11 @@ static void MPTestSettingsWindowControls(void) {
              controller.window.isVisible,
              @"other Command-W combinations should not close the settings window");
 
-    [controller.window setFrameOrigin:NSMakePoint(120, 140)];
+    // AppKit restores a saved position exactly only on the display it opens
+    // new windows on; a position on another display is moved onto that one.
+    NSRect visibleFrame = NSScreen.mainScreen.visibleFrame;
+    [controller.window setFrameOrigin:NSMakePoint(NSMinX(visibleFrame) + 120,
+                                                  NSMinY(visibleFrame) + 140)];
     NSPoint movedOrigin = controller.window.frame.origin;
     [controller closeSettingsWindow];
     MPSettingsWindowController *reopened = [[MPSettingsWindowController alloc]
@@ -867,16 +920,69 @@ static void MPTestOpenAtLoginOnboarding(void) {
 
     MPFakeLoginItemManager *approvalManager = nil;
     MPMenuPulse *approvalPulse = MPMakePulse(MPMakeIsolatedDefaults(), &approvalManager);
-    approvalManager.setSucceeds = NO;
     approvalManager.fakeRequiresApproval = YES;
-    MPSettingsWindowController *approvalController = [approvalPulse activeSettingsWindowController];
-    approvalController.alertRunner = ^NSModalResponse(NSAlert *alert) {
+    approvalManager.autoCompletes = NO;
+    [approvalPulse activeSettingsWindowController].alertRunner = ^NSModalResponse(NSAlert *alert) {
         (void)alert;
         return NSAlertFirstButtonReturn;
     };
     [approvalPulse handleOpenAtLoginPromptIfNeeded];
-    MPAssert(approvalManager.openSettingsCount == 1,
+    MPAssert(approvalManager.pendingCompletions.count == 1 &&
+             approvalPulse.settingsWindowController == nil,
+             @"Enable should start a login request and release the hidden settings UI");
+
+    // The answer arrives later, as it does from the real manager: in a run
+    // loop block, here with a temperature result queued right behind it.
+    __block NSUInteger approvalAlertCount = 0;
+    __block BOOL blockRan = NO;
+    __block BOOL blockRanBeforeAlertClosed = NO;
+    [approvalPulse activeSettingsWindowController].alertRunner = ^NSModalResponse(NSAlert *alert) {
+        (void)alert;
+        approvalAlertCount += 1;
+        // What a modal alert does until it is answered: serve the run loop.
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+        blockRanBeforeAlertClosed = blockRan;
+        return NSAlertFirstButtonReturn;
+    };
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+        [approvalManager completeRequestAtIndex:0 success:NO];
+    });
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+        blockRan = YES;
+    });
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5.0];
+    while (approvalAlertCount == 0 && deadline.timeIntervalSinceNow > 0) {
+        [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode
+                               beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    }
+    MPAssert(approvalAlertCount == 1 && approvalManager.openSettingsCount == 1,
              @"approval-required onboarding should offer System Settings");
+    MPAssert(blockRanBeforeAlertClosed,
+             @"the open approval alert should not hold back run loop blocks queued along with it");
+    MPAssert(approvalPulse.settingsWindowController == nil,
+             @"the approval alert should release the hidden settings UI again");
+
+    // An alert that is still on its way belongs to its request.
+    MPFakeLoginItemManager *replacedManager = nil;
+    MPMenuPulse *replacedPulse = MPMakePulse(MPMakeIsolatedDefaults(), &replacedManager);
+    replacedManager.fakeRequiresApproval = YES;
+    replacedManager.autoCompletes = NO;
+    MPSettingsWindowController *replacedController = [replacedPulse activeSettingsWindowController];
+    __block NSUInteger replacedAlertCount = 0;
+    replacedController.alertRunner = ^NSModalResponse(NSAlert *alert) {
+        (void)alert;
+        replacedAlertCount += 1;
+        return NSAlertSecondButtonReturn;
+    };
+    [replacedPulse settingsWindowController:replacedController didRequestLoginEnabled:YES];
+    [replacedManager completeRequestAtIndex:0 success:NO];
+    MPAssert(replacedAlertCount == 0,
+             @"the approval alert should not open inside the login completion");
+    [replacedPulse settingsWindowController:replacedController didRequestLoginEnabled:NO];
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.2, false);
+    MPAssert(replacedAlertCount == 0 && replacedManager.openSettingsCount == 0,
+             @"an approval alert should not open for a request that a newer one replaced");
+    [replacedManager completeRequestAtIndex:1 success:YES];
 }
 
 static void MPTestRapidLoginChangesDiscardStaleCompletion(void) {
@@ -967,8 +1073,117 @@ static void MPTestResetDefaults(void) {
              pulse.settingsStore.temperatureRefreshIntervalSeconds == 30.0 &&
              pulse.settingsStore.diskRefreshIntervalSeconds == 300.0,
              @"Reset should restore unit and all refresh intervals");
-    MPAssert(manager.setCallCount == 1 && manager.lastRequestedState,
-             @"Reset should turn Open at login on");
+    MPAssert(manager.setCallCount == 1 && manager.lastRequestedState &&
+             pulse.settingsStore.hasCompletedOpenAtLoginPrompt,
+             @"Reset should turn Open at login on, which answers the first-launch question");
+}
+
+static void MPTestOpenAtLoginNeedsWritableLocation(void) {
+    MPAssert(!MPLoginItemCanRegisterAppAtURL(
+                 [NSURL fileURLWithPath:@"/System/Library/CoreServices/Finder.app"]),
+             @"an app on a read-only volume, as in the mounted disk image, should not open at login");
+    MPAssert(MPLoginItemCanRegisterAppAtURL([NSURL fileURLWithPath:NSTemporaryDirectory()]) &&
+             MPLoginItemCanRegisterAppAtURL([NSURL fileURLWithPath:@"/nonexistent/Menu Pulse.app"]),
+             @"a writable or unknown location should leave the decision to macOS");
+
+    // The manager itself: where it looks, and that it never registers there.
+    MPLocatedLoginItemManager *readOnlyManager = [[MPLocatedLoginItemManager alloc]
+        initWithBundleURL:[NSURL fileURLWithPath:@"/System/Library/CoreServices/Finder.app"]];
+    MPAssert(!readOnlyManager.canRegisterAtCurrentLocation &&
+             ![readOnlyManager performSetEnabled:YES] && readOnlyManager.registerCount == 0,
+             @"the login item manager should refuse to register from a read-only volume");
+    MPLocatedLoginItemManager *writableManager = [[MPLocatedLoginItemManager alloc]
+        initWithBundleURL:[NSURL fileURLWithPath:NSTemporaryDirectory()]];
+    MPAssert(writableManager.canRegisterAtCurrentLocation &&
+             [writableManager performSetEnabled:YES] && writableManager.registerCount == 1,
+             @"the login item manager should register from a writable volume");
+
+    NSUserDefaults *defaults = MPMakeIsolatedDefaults();
+    MPFakeLoginItemManager *manager = nil;
+    MPMenuPulse *pulse = MPMakePulse(defaults, &manager);
+    manager.fakeReadOnlyLocation = YES;
+    MPSettingsWindowController *controller = [pulse activeSettingsWindowController];
+    __block NSUInteger alertCount = 0;
+    __block NSAlert *capturedAlert = nil;
+    controller.alertRunner = ^NSModalResponse(NSAlert *alert) {
+        alertCount += 1;
+        capturedAlert = alert;
+        return NSAlertFirstButtonReturn;
+    };
+
+    [pulse handleOpenAtLoginPromptIfNeeded];
+    MPAssert(alertCount == 0 && manager.setCallCount == 0 &&
+             !pulse.settingsStore.hasCompletedOpenAtLoginPrompt,
+             @"the one-time question should wait for a copy that can open at login");
+    MPAssert(!controller.loginCheckbox.enabled && controller.loginCheckbox.toolTip.length > 0,
+             @"Open at login should be unavailable there and say why");
+    [pulse settingsWindowController:controller didRequestLoginEnabled:YES];
+    MPAssert(manager.setCallCount == 0 && controller.loginCheckbox.state == NSControlStateValueOff,
+             @"no login item should be registered from a read-only location");
+
+    [controller resetDefaultsPressed:nil];
+    MPAssert(alertCount == 1 &&
+             [capturedAlert.informativeText isEqualToString:
+                 [MPSettingsStore defaultMetricSettingsSummary]],
+             @"Reset should not promise Open at login where it cannot be turned on");
+    MPAssert(manager.setCallCount == 0 && !pulse.settingsStore.hasCompletedOpenAtLoginPrompt,
+             @"Reset there should leave Open at login and its question alone");
+
+    manager.fakeEnabled = YES;
+    [pulse refreshLoginStateFromSystem];
+    MPAssert(controller.loginCheckbox.enabled &&
+             controller.loginCheckbox.state == NSControlStateValueOn &&
+             controller.loginCheckbox.toolTip == nil,
+             @"a login item that is already on should stay switchable, without the hint");
+    [pulse settingsWindowController:controller didRequestLoginEnabled:NO];
+    MPAssert(manager.setCallCount == 1 && !manager.lastRequestedState && !manager.fakeEnabled &&
+             !controller.loginCheckbox.enabled && controller.loginCheckbox.toolTip.length > 0,
+             @"turning Open at login off should work from any location, and the hint returns");
+
+    // The installed copy shares these preferences and asks at its first launch.
+    MPMenuPulse *installedPulse = MPMakePulse(defaults, NULL);
+    __block NSUInteger installedPromptCount = 0;
+    [installedPulse activeSettingsWindowController].alertRunner = ^NSModalResponse(NSAlert *alert) {
+        (void)alert;
+        installedPromptCount += 1;
+        return NSAlertSecondButtonReturn;
+    };
+    [installedPulse handleOpenAtLoginPromptIfNeeded];
+    MPAssert(installedPromptCount == 1 && installedPulse.settingsStore.hasCompletedOpenAtLoginPrompt &&
+             [installedPulse activeSettingsWindowController].loginCheckbox.enabled &&
+             [installedPulse activeSettingsWindowController].loginCheckbox.toolTip == nil,
+             @"the installed copy should still ask the one-time question");
+}
+
+static void MPTestScheduledOpenAtLoginPrompt(void) {
+    MPMenuPulse *pulse = MPMakePulse(MPMakeIsolatedDefaults(), NULL);
+    MPSettingsWindowController *controller = [pulse activeSettingsWindowController];
+    __block NSUInteger promptCount = 0;
+    __block BOOL blockRan = NO;
+    __block BOOL blockRanBeforePromptClosed = NO;
+    controller.alertRunner = ^NSModalResponse(NSAlert *alert) {
+        (void)alert;
+        promptCount += 1;
+        // What a modal alert does until it is answered: serve the run loop.
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+        blockRanBeforePromptClosed = blockRan;
+        return NSAlertSecondButtonReturn;
+    };
+
+    [pulse scheduleOpenAtLoginPrompt];
+    // A temperature result arrives as a run loop block like this one.
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+        blockRan = YES;
+    });
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5.0];
+    while (promptCount == 0 && deadline.timeIntervalSinceNow > 0) {
+        [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode
+                              beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    }
+    MPAssert(promptCount == 1 && pulse.settingsStore.hasCompletedOpenAtLoginPrompt,
+             @"the scheduled first-launch question should be asked once");
+    MPAssert(blockRanBeforePromptClosed,
+             @"the open question should not hold back run loop blocks queued along with it");
 }
 
 static void MPTestResetDefaultsWhileRunning(void) {
@@ -1107,6 +1322,9 @@ static void MPTestDisplaySleepAndWake(void) {
     MPAssert(cpu.sampleCount == 1 && cpu.hasBaseline && pulse.cachedCPU == nil,
              @"startup should establish a CPU baseline");
     MPAssert(temperature.completions.count == 1, @"startup should schedule one sensor read");
+    NSTimeInterval warmUpDelay = pulse.refreshScheduler.nextDelayAtCurrentTime;
+    MPAssert(warmUpDelay > 0.0 && warmUpDelay <= 1.0,
+             @"the first CPU value should follow its baseline after one second, not a full interval");
     pulse.cachedCPU = @90.0;
 
     NSNotificationCenter *workspaceCenter = NSWorkspace.sharedWorkspace.notificationCenter;
@@ -1117,6 +1335,8 @@ static void MPTestDisplaySleepAndWake(void) {
     MPAssert(!pulse.temperatureReadInFlight && temperature.invalidateCount == 1 &&
              pulse.cachedCPU == nil && pulse.cachedRAM == nil && pulse.cachedDisk == nil,
              @"display sleep should cancel pending reads and discard old values");
+    MPAssert([[pulse statusTooltip] containsString:@"Monitoring paused while displays are asleep"],
+             @"the tooltip should explain why the values are blank during display sleep");
     [pulse refreshMetrics:MPRefreshMetricAll];
     [pulse requestTemperatureRead];
     MPAssert(cpu.sampleCount == 1 && temperature.completions.count == 1,
@@ -1133,6 +1353,10 @@ static void MPTestDisplaySleepAndWake(void) {
              @"wake should establish a fresh CPU baseline before reporting usage");
     MPAssert(temperature.completions.count == 2 && pulse.temperatureReadInFlight,
              @"wake should start a fresh sensor request");
+    warmUpDelay = pulse.refreshScheduler.nextDelayAtCurrentTime;
+    MPAssert(warmUpDelay > 0.0 && warmUpDelay <= 1.0 &&
+             ![[pulse statusTooltip] containsString:@"Monitoring paused"],
+             @"wake should bring the first CPU value after one second and drop the paused note");
     MPCompleteRead(temperature, 1, @51.0);
     MPAssert([pulse.cachedTemperature isEqualToNumber:@51.0],
              @"the new post-wake sensor reading should be applied");
@@ -1275,7 +1499,6 @@ static void MPTestStaleTemperatureFailurePreservesCooldown(void) {
     clock.now = 100.0;
     pulse.refreshScheduler = [[MPRefreshScheduler alloc]
         initWithClock:clock
-        callbackQueue:dispatch_get_main_queue()
         dueHandler:^(MPRefreshMetric metrics) {
             (void)metrics;
         }];
@@ -1349,6 +1572,8 @@ int main(void) {
         MPTestRapidLoginChangesDiscardStaleCompletion();
         MPTestActivationRefreshesLoginState();
         MPTestResetDefaults();
+        MPTestOpenAtLoginNeedsWritableLocation();
+        MPTestScheduledOpenAtLoginPrompt();
         MPTestResetDefaultsWhileRunning();
         MPTestSettingsChangesUpdateMonitoring();
         MPTestTemperatureLifecycle(pulse);
