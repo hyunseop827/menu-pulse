@@ -37,7 +37,7 @@ shasum -a 256 -c --ignore-missing SHA256SUMS.txt
 
 - Click **Check for Updates…** in Settings to check right away. While it is running, Menu Pulse also checks once a day on its own.
 - When there is a newer version, it shows what changed and asks. Only when you choose **Install Update** does it download the new version, verify its signature, replace the app, and reopen it. It never installs without asking.
-- Keep the app in Applications. An app opened inside the DMG cannot update itself.
+- Keep the app in Applications. An app opened inside the DMG cannot update itself or be set to open at login.
 - **If you use 1.7.0**, its own **Check for Updates…** installs this version. Versions before 1.7.0 have no updater: replace the app with the one from the new DMG once.
 
 ## Features
@@ -98,7 +98,7 @@ make check    # Check syntax, metadata, static analysis, tests, and the app
 make dmg      # Create the DMGs, the ZIP, and SHA256SUMS.txt in dist
 ```
 
-Xcode Command Line Tools are required. The first build downloads Sparkle 2.10.0 from its GitHub release, checks it against a pinned SHA-256, and keeps it in `build/sparkle`. Building and testing do not install the app or register login items. Test executables run in a temporary directory and are removed afterward.
+Xcode Command Line Tools are required. The first build downloads Sparkle 2.10.1 from its GitHub release, checks it against a pinned SHA-256, and keeps it in `build/sparkle`. Building and testing do not install the app or register login items. Test executables run in a temporary directory and are removed afterward.
 
 ## Benchmark
 

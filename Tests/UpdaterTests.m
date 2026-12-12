@@ -91,6 +91,13 @@ static void MPTestUpdateCheckAvailability(void) {
     MPAssert(!MPUpdateCheckAvailable(NO, YES, YES), @"Sparkle's own NO always wins");
 }
 
+static void MPTestUpdateAnnouncement(void) {
+    MPAssert([MPUpdateVersionToAnnounce(@"2.0.0", NO) isEqualToString:@"2.0.0"],
+             @"an update found by a scheduled check should be announced in the menu bar");
+    MPAssert(MPUpdateVersionToAnnounce(@"2.0.0", YES) == nil,
+             @"an update the user asked for is shown in front and needs no announcement");
+}
+
 static void MPTestUpdateReminder(void) {
     MPUpdater *updater = [[MPUpdater alloc] init];
     __block NSUInteger changes = 0;
@@ -119,6 +126,7 @@ int main(void) {
         MPTestUpdaterBeforeStart();
         MPTestUpdaterConfiguration();
         MPTestUpdateCheckAvailability();
+        MPTestUpdateAnnouncement();
         MPTestUpdateReminder();
         if (MPFailureCount != 0) {
             fprintf(stderr, "%lu updater test(s) failed\n", (unsigned long)MPFailureCount);

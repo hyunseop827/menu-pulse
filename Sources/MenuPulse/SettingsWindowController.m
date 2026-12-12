@@ -66,6 +66,7 @@ static NSString * const MPSettingsWindowFrameName = @"MenuPulseSettings";
             return [alert runModal];
         };
         _updateCheckEnabled = YES;
+        _loginAvailable = YES;
         [self configureWindow];
     }
     return self;
@@ -325,8 +326,7 @@ static NSString * const MPSettingsWindowFrameName = @"MenuPulseSettings";
         ? NSControlStateValueOn : NSControlStateValueOff;
     self.diskCheckbox.state = self.settingsStore.showDisk
         ? NSControlStateValueOn : NSControlStateValueOff;
-    self.loginCheckbox.state = self.loginEnabled
-        ? NSControlStateValueOn : NSControlStateValueOff;
+    [self syncLoginCheckbox];
     [self selectValue:@(self.settingsStore.cpuRAMRefreshIntervalSeconds)
               inPopup:self.cpuRAMRefreshPopup];
     [self selectValue:@(self.settingsStore.temperatureRefreshIntervalSeconds)
@@ -340,7 +340,25 @@ static NSString * const MPSettingsWindowFrameName = @"MenuPulseSettings";
 
 - (void)setLoginEnabled:(BOOL)loginEnabled {
     _loginEnabled = loginEnabled;
-    self.loginCheckbox.state = loginEnabled ? NSControlStateValueOn : NSControlStateValueOff;
+    [self syncLoginCheckbox];
+}
+
+- (void)setLoginAvailable:(BOOL)loginAvailable {
+    _loginAvailable = loginAvailable;
+    [self syncLoginCheckbox];
+}
+
+- (void)syncLoginCheckbox {
+    self.loginCheckbox.state = self.loginEnabled
+        ? NSControlStateValueOn : NSControlStateValueOff;
+    // A login item that is already on can be turned off from anywhere.
+    BOOL usable = self.loginAvailable || self.loginEnabled;
+    self.loginCheckbox.enabled = usable;
+    // "In Finder", because macOS keeps running a downloaded copy from a
+    // read-only place until Finder has moved it.
+    self.loginCheckbox.toolTip = usable
+        ? nil
+        : @"To open at login, move Menu Pulse to the Applications folder in Finder and open it from there.";
 }
 
 - (void)setUpdateCheckEnabled:(BOOL)updateCheckEnabled {
@@ -439,9 +457,11 @@ static NSString * const MPSettingsWindowFrameName = @"MenuPulseSettings";
 
 - (void)resetDefaultsPressed:(id)sender {
     (void)sender;
-    NSString *informative = [NSString stringWithFormat:
-        @"%@\n\nOpen at login will also be turned on. macOS may require approval in System Settings.",
-        [MPSettingsStore defaultMetricSettingsSummary]];
+    NSString *informative = [MPSettingsStore defaultMetricSettingsSummary];
+    if (self.loginAvailable) {
+        informative = [informative stringByAppendingString:
+            @"\n\nOpen at login will also be turned on. macOS may require approval in System Settings."];
+    }
     NSAlert *alert = [self alertWithMessage:@"Reset all settings?"
                                informative:informative
                                      action:@"Reset"

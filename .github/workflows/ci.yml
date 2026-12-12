@@ -9,7 +9,8 @@ on:
 permissions:
   contents: read
 
-# A newer push cancels a pull request's run, but never a run on main (its release job may be half way).
+# A newer push cancels a pull request's run, but never a run on main that has started (its release job may be half
+# way). A run on main that is still waiting is replaced by the newer commit's run, which releases what main holds then.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

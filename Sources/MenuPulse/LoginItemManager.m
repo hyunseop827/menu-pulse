@@ -1,6 +1,7 @@
 #import "LoginItemManager.h"
 
 #import <ServiceManagement/ServiceManagement.h>
+#import <sys/mount.h>
 #import <unistd.h>
 
 static NSString * const MPLegacyLoginItemLabel = @"dev.hyunseop.MenuPulse";
@@ -8,6 +9,18 @@ static NSString * const MPLegacyLoginItemLabel = @"dev.hyunseop.MenuPulse";
 /// A never-registered app can report NotFound instead of NotRegistered.
 static BOOL MPServiceIsUnregistered(SMAppServiceStatus status) {
     return status == SMAppServiceStatusNotRegistered || status == SMAppServiceStatusNotFound;
+}
+
+BOOL MPLoginItemCanRegisterAppAtURL(NSURL *bundleURL) {
+    // The mount flag, because NSURLVolumeIsReadOnlyKey reports the read-only
+    // system volume as writable.
+    NSString *path = bundleURL.path;
+    struct statfs volume;
+    if (path.length == 0 || statfs(path.fileSystemRepresentation, &volume) != 0) {
+        // Without an answer, leave the decision to ServiceManagement.
+        return YES;
+    }
+    return (volume.f_flags & MNT_RDONLY) == 0;
 }
 
 @interface MPLoginItemManager ()
@@ -41,6 +54,14 @@ static BOOL MPServiceIsUnregistered(SMAppServiceStatus status) {
     }
 }
 
+- (NSURL *)bundleURL {
+    return NSBundle.mainBundle.bundleURL;
+}
+
+- (BOOL)canRegisterAtCurrentLocation {
+    return MPLoginItemCanRegisterAppAtURL(self.bundleURL);
+}
+
 - (void)setEnabled:(BOOL)enabled completion:(MPLoginItemUpdateCompletion)completion {
     MPLoginItemUpdateCompletion copiedCompletion = [completion copy];
     dispatch_async(self.operationQueue, ^{
@@ -55,27 +76,32 @@ static BOOL MPServiceIsUnregistered(SMAppServiceStatus status) {
 
 - (BOOL)performSetEnabled:(BOOL)enabled {
     if (enabled) {
-        SMAppService *service = SMAppService.mainAppService;
-        if (service.status == SMAppServiceStatusEnabled) {
-            [self removeLegacyLoginItem];
-            return YES;
-        }
-
-        if (![service registerAndReturnError:NULL]) {
-            return NO;
-        }
-
-        BOOL didEnable = service.status == SMAppServiceStatusEnabled;
-        if (didEnable) {
-            [self removeLegacyLoginItem];
-        }
-        return didEnable;
+        // The caller checks the location too; here no path can get past it.
+        return self.canRegisterAtCurrentLocation && [self performRegisterModernLoginItem];
     }
 
     if (![self performUnregisterModernLoginItem]) {
         return NO;
     }
     return [self removeLegacyLoginItem];
+}
+
+- (BOOL)performRegisterModernLoginItem {
+    SMAppService *service = SMAppService.mainAppService;
+    if (service.status == SMAppServiceStatusEnabled) {
+        [self removeLegacyLoginItem];
+        return YES;
+    }
+
+    if (![service registerAndReturnError:NULL]) {
+        return NO;
+    }
+
+    BOOL didEnable = service.status == SMAppServiceStatusEnabled;
+    if (didEnable) {
+        [self removeLegacyLoginItem];
+    }
+    return didEnable;
 }
 
 - (BOOL)performUnregisterModernLoginItem {

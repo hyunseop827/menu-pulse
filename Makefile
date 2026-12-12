@@ -11,8 +11,8 @@ APP_BUILD ?=
 SDKROOT = $(shell xcrun --sdk macosx --show-sdk-path)
 # Sparkle 2 is the one third-party dependency. The official archive is pinned
 # by version and checksum and unpacked once under build/sparkle.
-SPARKLE_VERSION = 2.10.0
-SPARKLE_SHA256 = c2bf58aa8387266ac179357b1415d6f2635f044da8be41042af32425dae6da0c
+SPARKLE_VERSION = 2.10.1
+SPARKLE_SHA256 = 1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27
 # Make target names stay relative (make splits them on spaces); commands use the
 # absolute path, quoted.
 SPARKLE_STAMP = build/sparkle/$(SPARKLE_VERSION)/.extracted
@@ -43,7 +43,8 @@ $(SPARKLE_STAMP):
 	archive="build/sparkle/Sparkle-$(SPARKLE_VERSION).tar.xz"; \
 	mkdir -p build/sparkle; \
 	if ! echo "$(SPARKLE_SHA256)  $$archive" | shasum -a 256 -c - >/dev/null 2>&1; then \
-	  curl -fsSL -o "$$archive.download" \
+	  curl -fsSL --retry 3 --retry-all-errors --connect-timeout 30 --max-time 600 \
+	    -o "$$archive.download" \
 	    "https://github.com/sparkle-project/Sparkle/releases/download/$(SPARKLE_VERSION)/Sparkle-$(SPARKLE_VERSION).tar.xz"; \
 	  echo "$(SPARKLE_SHA256)  $$archive.download" | shasum -a 256 -c - >/dev/null || \
 	    { rm -f "$$archive.download"; echo 'The Sparkle archive does not match its pinned SHA-256.' >&2; exit 1; }; \
@@ -55,10 +56,13 @@ $(SPARKLE_STAMP):
 	  ./Sparkle.framework ./bin/sign_update ./bin/generate_keys ./LICENSE; \
 	touch "$@"
 
-# The release workflow signs the update feed with this sign_update.
+# The release workflow signs the versioned DMG with this sign_update; the
+# signature goes into appcast.xml.
 print-sparkle-bin: sparkle
 	@echo "$(SPARKLE_DIR)/bin"
 
+# The embedded framework keeps only what runs: no XPC services (the app is not
+# sandboxed), and no headers or module map, which only a compiler reads.
 app: sparkle
 	@set -euo pipefail; \
 	[[ "$(ARCH)" == arm64 ]] || { echo 'Menu Pulse supports arm64 only' >&2; exit 1; }; \
@@ -81,7 +85,9 @@ app: sparkle
 	cp Packaging/ThirdPartyNotices.txt "$$app/Contents/Resources/ThirdPartyNotices.txt"; \
 	printf 'APPL????' > "$$app/Contents/PkgInfo"; \
 	ditto "$(SPARKLE_DIR)/Sparkle.framework" "$$framework"; \
-	rm -rf "$$framework/Versions/B/XPCServices" "$$framework/XPCServices"; \
+	for part in XPCServices Headers PrivateHeaders Modules; do \
+	  rm -rf "$$framework/Versions/B/$$part" "$$framework/$$part"; \
+	done; \
 	for binary in "$$framework/Versions/B/Sparkle" "$$framework/Versions/B/Autoupdate" \
 	    "$$framework/Versions/B/Updater.app/Contents/MacOS/Updater"; do \
 	  lipo "$$binary" -thin arm64 -output "$$binary.arm64"; \

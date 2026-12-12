@@ -19,9 +19,9 @@
 #     tag's release is unfinished (a draft, or no release at all);
 #   - right after the plan, before anything is built or tagged, when the secret is missing or SUPublicEDKey is not a
 #     real public key (the placeholder);
-#   - after the build and before the tag, when the build number is not higher than the published feed's (or that
-#     feed is missing although a release with Sparkle is out), or when the signature does not verify against the
-#     app's own SUPublicEDKey.
+#   - after the build and before the tag, when the built app fails Tests/AppBundleTests.sh, when the build number
+#     is not higher than the published feed's (or that feed is missing although a release with Sparkle is out), or
+#     when the signature does not verify against the app's own SUPublicEDKey.
 # Menu Pulse 1.7.0's own updater still installs from MenuPulse.zip and SHA256SUMS.txt, so every release keeps them.
 name: Release
 
@@ -37,12 +37,19 @@ on:
 permissions:
   contents: read
 
-# The released app's CFBundleVersion (APP_BUILD) is the run number plus this offset. It stays 0 unless the run numbers
-# restarted (the workflow file was renamed or moved, or the repository was recreated): then the build-number check
-# below stops the release before the tag, and the owner sets this, in a commit, to a number larger than the published
-# feed's sparkle:version, so that the next build is higher again (AGENTS.md, 'Build number').
+# The released app's CFBundleVersion (APP_BUILD) is the run number plus this offset. The run number is that of
+# ci.yml, the workflow that calls this one. It stays 0 unless the run numbers restarted (ci.yml was renamed or moved,
+# or the repository was recreated): then the build-number check below stops the release before the tag, and the
+# owner sets this, in a commit, to a number larger than the published feed's sparkle:version, so that the next build
+# is higher again (AGENTS.md, 'Build number').
 env:
   BUILD_OFFSET: 0
+
+# Like ci.yml: bash with -e and pipefail, so a failing command stops the step, also inside a pipeline or in a
+# substitution that is a whole assignment (x="$(cmd)"). One inside another command (echo "$(cmd)") does not.
+defaults:
+  run:
+    shell: bash
 
 jobs:
   release:
@@ -81,12 +88,12 @@ jobs:
           RELEASE_TAG: ${{ steps.prepare.outputs.tag }}
         run: |
           if [[ "$HAS_PRIVATE_KEY" != true ]]; then
-            echo "::error::The repository secret SPARKLE_PRIVATE_KEY is missing, so $RELEASE_TAG was not released (nothing was built or uploaded). The owner runs 'make sparkle', exports the private key with 'build/sparkle/2.10.0/bin/generate_keys --account menu-pulse -x <file>', adds it with 'gh secret set SPARKLE_PRIVATE_KEY --repo $GITHUB_REPOSITORY < <file>' (AGENTS.md, 'Update key (owner only)'), and then uses 'Re-run failed jobs'."
+            echo "::error::The repository secret SPARKLE_PRIVATE_KEY is missing, so $RELEASE_TAG was not released (nothing was built or uploaded). The owner runs 'make sparkle', exports the private key with generate_keys from the folder 'make -s print-sparkle-bin' prints ('generate_keys --account menu-pulse -x <file>'), adds it with 'gh secret set SPARKLE_PRIVATE_KEY --repo $GITHUB_REPOSITORY < <file>' (AGENTS.md, 'Update key (owner only)'), and then uses 'Re-run failed jobs'."
             exit 1
           fi
           key="$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' Packaging/Info.plist 2> /dev/null || true)"
           if [[ ! "$key" =~ ^[A-Za-z0-9+/]{43}=$ ]]; then
-            echo "::error::SUPublicEDKey in Packaging/Info.plist is not an EdDSA public key ('$key'), so $RELEASE_TAG was not released. The owner adds the key that 'build/sparkle/2.10.0/bin/generate_keys --account menu-pulse' prints, in a new commit (AGENTS.md, 'Update key (owner only)')."
+            echo "::error::SUPublicEDKey in Packaging/Info.plist is not an EdDSA public key ('$key'), so $RELEASE_TAG was not released. The owner adds the key that 'generate_keys --account menu-pulse' prints (in the folder 'make -s print-sparkle-bin' prints), in a new commit (AGENTS.md, 'Update key (owner only)')."
             exit 1
           fi
           echo "OK  SPARKLE_PRIVATE_KEY is set, SUPublicEDKey $key"
@@ -97,15 +104,17 @@ jobs:
         run: ./.github/scripts/select-xcode.sh
 
       # The run number plus BUILD_OFFSET (see the top) becomes CFBundleVersion, which Sparkle compares. GitHub
-      # expressions cannot add, so the shell does.
+      # expressions cannot add, so the shell does. `make check` tested the validate job's build; the bundle checks
+      # run again here, on the build that ships.
       - name: Build DMG
         if: steps.prepare.outputs.publish == 'true'
         run: |
           [[ "$BUILD_OFFSET" =~ ^[0-9]+$ ]] || { echo "::error::BUILD_OFFSET must be a non-negative integer ('$BUILD_OFFSET')."; exit 1; }
           make dmg APP_BUILD="$((GITHUB_RUN_NUMBER + BUILD_OFFSET))"
+          bash Tests/AppBundleTests.sh "build/release/Menu Pulse.app"
 
       # Sparkle offers a build only when its number is higher than the installed copy's. The run number only grows,
-      # unless the workflow file is renamed or moved or the repository is recreated; BUILD_OFFSET bridges that. So,
+      # unless ci.yml is renamed or moved or the repository is recreated; BUILD_OFFSET bridges that. So,
       # before anything is tagged, compare with the feed installed copies read now:
       #   200 with an integer sparkle:version  this build must be higher
       #   404, no release with Sparkle yet     the first Sparkle release (older releases have no appcast.xml)
@@ -135,7 +144,7 @@ jobs:
           previous="$(xmllint --xpath 'string(//item/*[local-name()="version"])' "$published" 2> /dev/null || true)"
           [[ "$previous" =~ ^[0-9]+$ ]] || fail "Could not read sparkle:version from the published appcast.xml ('$previous')."
           if (( 10#$build <= 10#$previous )); then
-            fail "Build number $build is not higher than the published release's ($previous), so installed copies would not see this version as an update. The CI run number restarted (the workflow file was renamed or moved, or the repository was recreated): the owner sets BUILD_OFFSET in release.yml to a number larger than $previous (AGENTS.md, 'Build number'). Nothing is tagged yet, so the next run on main releases this version."
+            fail "Build number $build is not higher than the published release's ($previous), so installed copies would not see this version as an update. The CI run number restarted (ci.yml was renamed or moved, or the repository was recreated): the owner sets BUILD_OFFSET in release.yml to a number larger than $previous (AGENTS.md, 'Build number'). Nothing is tagged yet, so the next run on main releases this version."
           fi
           echo "OK  build number $build > published $previous"
 
@@ -144,7 +153,10 @@ jobs:
       - name: Locate Sparkle's tools
         id: sparkle
         if: steps.prepare.outputs.publish == 'true'
-        run: echo "bin=$(make -s print-sparkle-bin)" >> "$GITHUB_OUTPUT"
+        run: |
+          bin="$(make -s print-sparkle-bin)"
+          [[ -x "$bin/sign_update" ]] || { echo "::error::Sparkle's sign_update was not found in '$bin'."; exit 1; }
+          echo "bin=$bin" >> "$GITHUB_OUTPUT"
 
       # Before the tag, so a key that does not match SUPublicEDKey never leaves a tag behind. The item points at the
       # versioned DMG, which later releases never replace. The key reaches this one program and nothing else.
@@ -236,7 +248,8 @@ jobs:
           cmp -s MenuPulse.dmg "MenuPulse-$VERSION.dmg" || fail "MenuPulse.dmg and MenuPulse-$VERSION.dmg differ."
 
           # The feed Sparkle reads: one item about this version, pointing at this release's versioned DMG, with the
-          # DMG's size, the build number of the app inside it, and a signature this commit's SUPublicEDKey accepts.
+          # DMG's size, the build number of the app inside it, and a signature that the SUPublicEDKey of that app
+          # accepts. The app in the DMG also passes the bundle checks: its Sparkle settings, framework and signatures.
           feed_value() { xmllint --xpath "string($1)" appcast.xml 2> /dev/null || true; }
           xmllint --noout appcast.xml || fail "appcast.xml is not well-formed XML."
           [[ "$(feed_value 'count(//item)')" == 1 ]] || fail "appcast.xml does not have exactly one item."
@@ -257,34 +270,48 @@ jobs:
           app_plist="$mount_dir/Menu Pulse.app/Contents/Info.plist"
           app_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app_plist" 2> /dev/null || true)"
           app_build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_plist" 2> /dev/null || true)"
+          app_key="$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$app_plist" 2> /dev/null || true)"
+          bundle_checks=0
+          bash "$GITHUB_WORKSPACE/Tests/AppBundleTests.sh" "$mount_dir/Menu Pulse.app" || bundle_checks=$?
           # hdiutil sometimes reports "Resource busy" for a moment; the mount is read-only.
           hdiutil detach -quiet "$mount_dir" || { sleep 2; hdiutil detach -quiet "$mount_dir"; } ||
             hdiutil detach -quiet -force "$mount_dir"
           [[ "$app_version" == "$VERSION" ]] || fail "The app in the DMG is version '$app_version', not $VERSION."
           [[ "$feed_build" == "$app_build" ]] ||
             fail "sparkle:version ($feed_build) is not the CFBundleVersion of the app in the DMG ('$app_build')."
+          [[ $bundle_checks == 0 ]] || fail "The app in the DMG does not pass Tests/AppBundleTests.sh (exit $bundle_checks)."
+          # The key the plan compared with the published releases is this commit's; the app that shipped must carry it.
           public_key="$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$GITHUB_WORKSPACE/Packaging/Info.plist")"
+          [[ "$app_key" == "$public_key" ]] ||
+            fail "SUPublicEDKey of the app in the DMG ('$app_key') is not this commit's ('$public_key')."
           verified=0
           xcrun swift "$GITHUB_WORKSPACE/.github/scripts/ed25519-verify.swift" \
-            "$public_key" "MenuPulse-$VERSION.dmg" "$signature" || verified=$?
-          [[ $verified == 0 ]] || fail "The appcast.xml signature does not verify with SUPublicEDKey (exit $verified)."
+            "$app_key" "MenuPulse-$VERSION.dmg" "$signature" || verified=$?
+          [[ $verified == 0 ]] ||
+            fail "The appcast.xml signature does not verify with the SUPublicEDKey of the app in the DMG (exit $verified)."
 
           # SUFeedURL and the README link read the latest release. This release must be the latest one (an older
           # version stops in the plan), but GitHub can take a few minutes to report it after publishing (about 2.5
           # minutes on 2026-10-02), so this asks every 30 seconds for up to about 5 minutes. Without -f, so the status
-          # is read; curl prints 000 when there was no answer.
+          # is read; curl prints 000 when there was no answer. The links can answer 200 with the previous release's
+          # files for a while, so each attempt also says whether the files are this release's.
           latest="https://github.com/$GITHUB_REPOSITORY/releases/latest/download"
           for attempt in {1..10}; do
+            rm -f latest-appcast.xml latest.dmg
             latest_tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2> /dev/null || true)"
             feed_status="$(curl -sSL -o latest-appcast.xml -w '%{http_code}' "$latest/appcast.xml" || true)"
             dmg_status="$(curl -sSL -o latest.dmg -w '%{http_code}' "$latest/MenuPulse.dmg" || true)"
-            echo "attempt $attempt of 10: latest release '$latest_tag', appcast.xml HTTP $feed_status, MenuPulse.dmg HTTP $dmg_status"
-            if [[ "$latest_tag" == "$RELEASE_TAG" && "$feed_status" == 200 && "$dmg_status" == 200 ]] &&
-              cmp -s latest-appcast.xml appcast.xml && cmp -s latest.dmg MenuPulse.dmg; then
+            feed_file="not this release's file"
+            dmg_file="not this release's file"
+            if cmp -s latest-appcast.xml appcast.xml; then feed_file="this release's file"; fi
+            if cmp -s latest.dmg MenuPulse.dmg; then dmg_file="this release's file"; fi
+            echo "attempt $attempt of 10: latest release '$latest_tag', appcast.xml HTTP $feed_status ($feed_file), MenuPulse.dmg HTTP $dmg_status ($dmg_file)"
+            if [[ "$latest_tag" == "$RELEASE_TAG" && "$feed_status" == 200 && "$dmg_status" == 200 &&
+                  "$feed_file" == this* && "$dmg_file" == this* ]]; then
               break
             fi
             if [[ $attempt == 10 ]]; then
-              fail "After $attempt attempts the latest release is '$latest_tag', not $RELEASE_TAG, or releases/latest/download does not serve this release's appcast.xml (HTTP $feed_status) and MenuPulse.dmg (HTTP $dmg_status). $RELEASE_TAG is already published; re-run the failed job on the same commit (gh run rerun <run-id> --failed), which only verifies again."
+              fail "After $attempt attempts the latest release is '$latest_tag' (expected $RELEASE_TAG), and releases/latest/download serves appcast.xml with HTTP $feed_status ($feed_file) and MenuPulse.dmg with HTTP $dmg_status ($dmg_file). $RELEASE_TAG is already published; re-run the failed job on the same commit (gh run rerun <run-id> --failed), which only verifies again."
             fi
             sleep 30
           done

@@ -5,20 +5,35 @@
 
 typedef CFTypeRef IOHIDEventRef;
 
-extern IOHIDEventSystemClientRef _Nullable IOHIDEventSystemClientCreate(CFAllocatorRef _Nullable allocator);
-extern void IOHIDEventSystemClientSetMatching(IOHIDEventSystemClientRef client, CFDictionaryRef matching);
+// The SDK does not declare these four IOKit functions. They are imported
+// weakly so that a macOS release without one of them leaves TEMP unavailable
+// instead of stopping the whole app at launch.
+extern IOHIDEventSystemClientRef _Nullable IOHIDEventSystemClientCreate(CFAllocatorRef _Nullable allocator)
+    __attribute__((weak_import));
+extern void IOHIDEventSystemClientSetMatching(IOHIDEventSystemClientRef client, CFDictionaryRef matching)
+    __attribute__((weak_import));
 extern IOHIDEventRef _Nullable IOHIDServiceClientCopyEvent(
     IOHIDServiceClientRef service,
     int64_t type,
     CFDictionaryRef _Nullable matching,
     uint32_t options
-);
-extern double IOHIDEventGetFloatValue(IOHIDEventRef event, int32_t field);
+) __attribute__((weak_import));
+extern double IOHIDEventGetFloatValue(IOHIDEventRef event, int32_t field) __attribute__((weak_import));
 
 const NSTimeInterval MPTemperatureFailureRetryInterval = 300.0;
+const NSTimeInterval MPTemperatureSensorListLifetime = 3600.0;
+
+BOOL MPTemperatureInterfaceIsAvailable(void) {
+    return IOHIDEventSystemClientCreate != NULL && IOHIDEventSystemClientSetMatching != NULL &&
+        IOHIDServiceClientCopyEvent != NULL && IOHIDEventGetFloatValue != NULL;
+}
 
 BOOL MPTemperatureRetryAllowed(NSTimeInterval now, NSTimeInterval lastFailureTime) {
     return isnan(lastFailureTime) || now - lastFailureTime >= MPTemperatureFailureRetryInterval;
+}
+
+BOOL MPTemperatureSensorListIsCurrent(NSTimeInterval now, NSTimeInterval loadedTime) {
+    return !isnan(loadedTime) && now - loadedTime < MPTemperatureSensorListLifetime;
 }
 
 BOOL MPTemperatureSensorIsExcluded(NSString *product) {
@@ -63,6 +78,7 @@ static NSTimeInterval MPTemperatureMonotonicTime(void) {
 @interface MPHIDTemperatureReader : NSObject
 @property(nonatomic, assign) IOHIDEventSystemClientRef client;
 @property(nonatomic, copy, nullable) NSArray<MPHIDSensor *> *sensors;
+@property(nonatomic) NSTimeInterval sensorsLoadedTime;
 @property(nonatomic) NSTimeInterval lastFullFailureTime;
 - (nullable NSNumber *)temperatureCelsius;
 - (void)invalidateClient;
@@ -74,6 +90,7 @@ static NSTimeInterval MPTemperatureMonotonicTime(void) {
     self = [super init];
     if (self) {
         _lastFullFailureTime = NAN;
+        _sensorsLoadedTime = NAN;
     }
     return self;
 }
@@ -95,7 +112,17 @@ static NSTimeInterval MPTemperatureMonotonicTime(void) {
         return nil;
     }
 
-    NSArray<MPHIDSensor *> *activeSensors = self.sensors ?: [self loadSensors];
+    // A sensor that reported an impossible value once is skipped from then
+    // on. Listing the sensors again from time to time lets it back in, so a
+    // Mac whose displays never sleep does not lose a sensor for good.
+    if (self.sensors && !MPTemperatureSensorListIsCurrent(now, self.sensorsLoadedTime)) {
+        self.sensors = nil;
+    }
+    NSArray<MPHIDSensor *> *activeSensors = self.sensors;
+    if (!activeSensors) {
+        activeSensors = [self loadSensors];
+        self.sensorsLoadedTime = now;
+    }
     NSMutableArray<MPHIDSensor *> *liveSensors =
         [NSMutableArray arrayWithCapacity:activeSensors.count];
     NSNumber *hottestValue = nil;
@@ -125,13 +152,19 @@ static NSTimeInterval MPTemperatureMonotonicTime(void) {
     }
 
     // Later reads skip sensors that reported impossible values. Invalidating
-    // the client, as display sleep does, enumerates every sensor again.
+    // the client, as display sleep does, enumerates every sensor again, and so
+    // does a list older than MPTemperatureSensorListLifetime.
     self.sensors = liveSensors;
     self.lastFullFailureTime = NAN;
     return hottestValue;
 }
 
 - (BOOL)initializeClient {
+    // Without a client no sensor is ever read, so this is the only check the
+    // weakly imported functions need.
+    if (!MPTemperatureInterfaceIsAvailable()) {
+        return NO;
+    }
     IOHIDEventSystemClientRef client = IOHIDEventSystemClientCreate(kCFAllocatorDefault);
     if (!client) {
         return NO;
@@ -150,6 +183,7 @@ static NSTimeInterval MPTemperatureMonotonicTime(void) {
     // Keep lastFullFailureTime so disabling and re-enabling the metric cannot
     // bypass the retry cooldown after a hardware failure.
     self.sensors = nil;
+    self.sensorsLoadedTime = NAN;
     if (self.client) {
         CFRelease(self.client);
         self.client = NULL;
@@ -246,9 +280,13 @@ static NSTimeInterval MPTemperatureMonotonicTime(void) {
         }
 
         NSNumber *temperature = [strongSelf readTemperatureCelsius];
-        dispatch_async(dispatch_get_main_queue(), ^{
+        // From the run loop, not the main dispatch queue, which delivers
+        // nothing while one of its blocks runs a modal alert.
+        CFRunLoopRef mainRunLoop = CFRunLoopGetMain();
+        CFRunLoopPerformBlock(mainRunLoop, kCFRunLoopCommonModes, ^{
             copiedCompletion(temperature);
         });
+        CFRunLoopWakeUp(mainRunLoop);
     });
     [self.cancellationLock unlock];
 }

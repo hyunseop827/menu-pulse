@@ -21,6 +21,13 @@ FOUNDATION_EXPORT BOOL MPUpdaterConfigurationCanStart(id _Nullable feedURL, id _
 FOUNDATION_EXPORT BOOL MPUpdateCheckAvailable(BOOL sparkleCanCheck, BOOL sessionInProgress,
                                               BOOL showingUpdate);
 
+/// The version the menu bar item announces for an update Sparkle is about to
+/// show, or nil. Only an update found by a scheduled check is announced: its
+/// window may open behind other apps, while a check the user started shows it
+/// in front.
+FOUNDATION_EXPORT NSString *_Nullable MPUpdateVersionToAnnounce(NSString *displayVersion,
+                                                               BOOL userInitiated);
+
 /// In-app updates through Sparkle: a daily check of the release feed, and
 /// Check for Updates… in Settings.
 @interface MPUpdater : NSObject

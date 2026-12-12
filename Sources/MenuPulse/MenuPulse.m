@@ -40,6 +40,22 @@
 @property(nonatomic) BOOL sessionInactive;
 @end
 
+// Runs `work` from a one-shot timer on the main run loop. The modal alerts
+// that do not follow a click start this way. A block on the main queue would
+// hold back that queue while the alert is open, and a run loop block would
+// hold back the blocks queued along with it, such as a temperature result.
+static void MPPerformFromMainRunLoopTimer(CFRunLoopMode mode, dispatch_block_t work) {
+    CFRunLoopTimerRef timer = CFRunLoopTimerCreateWithHandler(
+        kCFAllocatorDefault, CFAbsoluteTimeGetCurrent(), 0, 0, 0,
+        ^(CFRunLoopTimerRef firedTimer) {
+            (void)firedTimer;
+            work();
+        }
+    );
+    CFRunLoopAddTimer(CFRunLoopGetMain(), timer, mode);
+    CFRelease(timer);
+}
+
 @implementation MPMenuPulse
 
 - (instancetype)initWithLoginItemMigrationEnabled:(BOOL)loginItemMigrationEnabled
@@ -53,8 +69,9 @@
         _settingsStore = [[MPSettingsStore alloc] init];
         _cpuMonitor = [[MPCPUMonitor alloc] init];
         _updater = [[MPUpdater alloc] init];
-        [self observeUpdater:_updater];
+        // Set before the first render, which observing the updater triggers.
         _lastRenderedRows = @[];
+        [self observeUpdater:_updater];
         [_statusItem.button setAccessibilityLabel:@"Menu Pulse"];
         [_statusItem.button setAccessibilityHelp:@"Opens Menu Pulse settings."];
     }
@@ -77,7 +94,6 @@
     button.imagePosition = NSImageOnly;
     button.target = self;
     button.action = @selector(showSettings);
-    button.toolTip = @"Menu Pulse Settings";
 
     __weak typeof(self) weakSelf = self;
     self.refreshScheduler = [[MPRefreshScheduler alloc] initWithDueHandler:^(MPRefreshMetric dueMetrics) {
@@ -121,6 +137,8 @@
             initWithSettingsStore:self.settingsStore
                           delegate:self];
         self.settingsWindowController.updateCheckEnabled = self.updater.canCheckForUpdates;
+        self.settingsWindowController.loginAvailable =
+            self.loginItemManager.canRegisterAtCurrentLocation;
     }
     return self.settingsWindowController;
 }
@@ -185,14 +203,10 @@
 }
 
 - (void)scheduleOpenAtLoginPrompt {
-    // Run the modal prompt from the run loop rather than from a main-queue
-    // block, which would stall the main-queue refresh timer while it is open.
     __weak typeof(self) weakSelf = self;
-    CFRunLoopRef mainRunLoop = CFRunLoopGetMain();
-    CFRunLoopPerformBlock(mainRunLoop, kCFRunLoopDefaultMode, ^{
+    MPPerformFromMainRunLoopTimer(kCFRunLoopDefaultMode, ^{
         [weakSelf handleOpenAtLoginPromptIfNeeded];
     });
-    CFRunLoopWakeUp(mainRunLoop);
 }
 
 - (void)handleOpenAtLoginPromptIfNeeded {
@@ -202,6 +216,11 @@
     [self refreshLoginStateFromSystem];
     if (self.cachedLoginEnabled) {
         self.settingsStore.hasCompletedOpenAtLoginPrompt = YES;
+        return;
+    }
+    if (!self.loginItemManager.canRegisterAtCurrentLocation) {
+        // Opened inside the disk image, for example. The question waits,
+        // unanswered, for the first launch of the installed copy.
         return;
     }
 
@@ -268,7 +287,11 @@
     BOOL wasRunning = self.refreshScheduler.isRunning;
     [self.refreshScheduler stop];
     [self.settingsStore resetMetricSettings];
-    self.settingsStore.hasCompletedOpenAtLoginPrompt = YES;
+    if (self.loginItemManager.canRegisterAtCurrentLocation) {
+        // Reset turns Open at login on below, which answers the first-launch
+        // question. Where it cannot, the question stays open.
+        self.settingsStore.hasCompletedOpenAtLoginPrompt = YES;
+    }
     [self.cpuMonitor reset];
     self.cachedCPU = nil;
     self.cachedRAM = nil;
@@ -333,6 +356,11 @@
 }
 
 - (void)requestLoginEnabled:(BOOL)enabled {
+    if (enabled && !self.loginItemManager.canRegisterAtCurrentLocation) {
+        // Settings disables the checkbox there; this covers Reset Defaults.
+        [self syncLoginControl];
+        return;
+    }
     NSUInteger generation = ++self.loginRequestGeneration;
     self.loginRequestPending = YES;
     self.requestedLoginEnabled = enabled;
@@ -351,12 +379,25 @@
             return;
         }
         if (enabled && strongSelf.cachedLoginRequiresApproval) {
-            [[strongSelf activeSettingsWindowController] showLoginApprovalAlert];
-            [strongSelf releaseSettingsWindowControllerIfHidden];
+            [strongSelf scheduleLoginApprovalAlertForRequest:generation];
         } else {
             NSBeep();
         }
     }];
+}
+
+- (void)scheduleLoginApprovalAlertForRequest:(NSUInteger)generation {
+    // In the common modes, where the completion that asks for it arrives.
+    __weak typeof(self) weakSelf = self;
+    MPPerformFromMainRunLoopTimer(kCFRunLoopCommonModes, ^{
+        MPMenuPulse *strongSelf = weakSelf;
+        if (!strongSelf || generation != strongSelf.loginRequestGeneration) {
+            // A newer request has replaced the one this alert was for.
+            return;
+        }
+        [[strongSelf activeSettingsWindowController] showLoginApprovalAlert];
+        [strongSelf releaseSettingsWindowControllerIfHidden];
+    });
 }
 
 - (void)syncLoginControl {

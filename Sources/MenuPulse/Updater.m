@@ -32,6 +32,10 @@ BOOL MPUpdateCheckAvailable(BOOL sparkleCanCheck, BOOL sessionInProgress, BOOL s
     return sparkleCanCheck && (!sessionInProgress || showingUpdate);
 }
 
+NSString *_Nullable MPUpdateVersionToAnnounce(NSString *displayVersion, BOOL userInitiated) {
+    return userInitiated ? nil : displayVersion;
+}
+
 BOOL MPWaitForReplacedProcess(NSArray<NSString *> *arguments) {
     NSUInteger index = [arguments indexOfObject:MPRelaunchArgument];
     if (index == NSNotFound || index + 1 >= arguments.count) {
@@ -65,6 +69,13 @@ BOOL MPWaitForReplacedProcess(NSArray<NSString *> *arguments) {
         _controller = [[SPUStandardUpdaterController alloc] initWithStartingUpdater:NO
                                                                     updaterDelegate:nil
                                                                  userDriverDelegate:self];
+        // The button follows both properties. Sparkle documents only
+        // canCheckForUpdates as observable; sessionInProgress is observable in
+        // 2.10.1 because Sparkle changes it through its property setter. Its
+        // session-finished delegate call cannot stand in: with automatic
+        // checks on, Sparkle starts a short scheduling session right after it,
+        // and only this property says when that one ends. Check this again
+        // when the Sparkle version changes.
         for (NSString *keyPath in @[MPCanCheckForUpdatesKey, MPSessionInProgressKey]) {
             [_controller.updater addObserver:self
                                   forKeyPath:keyPath
@@ -159,8 +170,9 @@ BOOL MPWaitForReplacedProcess(NSArray<NSString *> *arguments) {
                                             state:(SPUUserUpdateState *)state {
     (void)handleShowingUpdate;
     self.showingUpdate = YES;
-    if (!state.userInitiated) {
-        self.pendingUpdateVersion = update.displayVersionString;
+    NSString *version = MPUpdateVersionToAnnounce(update.displayVersionString, state.userInitiated);
+    if (version) {
+        self.pendingUpdateVersion = version;
     }
 }
 

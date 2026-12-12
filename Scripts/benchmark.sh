@@ -5,6 +5,8 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_PATH=""
 BIN_PATH=""
 RESULTS_DIR="${RESULTS_DIR:-$ROOT_DIR/build/benchmarks}"
+# The measured copy has its own identifier, so it shares nothing with the installed app.
+BENCHMARK_BUNDLE_ID="dev.hyunseop.MenuPulse.Benchmark"
 
 WARMUP="${WARMUP:-30}"
 DURATION="${DURATION:-300}"
@@ -76,6 +78,9 @@ cleanup() {
 
   if [[ -n "$BENCHMARK_PID" ]]; then
     wait "$BENCHMARK_PID" >/dev/null 2>&1 || true
+    # The temporary home does not move preferences. The measured copy
+    # normally saves none; remove whatever it did save under its identifier.
+    defaults delete "$BENCHMARK_BUNDLE_ID" >/dev/null 2>&1 || true
   fi
 
   if [[ -n "$BENCHMARK_DIR" && -d "$BENCHMARK_DIR" &&
@@ -157,7 +162,7 @@ exec > "$BENCHMARK_DIR/report.pipe" 2>&1
 echo "Menu Pulse benchmark"
 echo "Started (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo "Results: $RESULT_DIR"
-echo "Build source: current checkout, rebuilt with bundle ID dev.hyunseop.MenuPulse.Benchmark"
+echo "Build source: current checkout, rebuilt with bundle ID $BENCHMARK_BUNDLE_ID"
 echo "This measures a temporary build, not the downloaded GitHub DMG."
 echo "Git commit: $(git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || echo unavailable)"
 if GIT_STATUS="$(git -C "$ROOT_DIR" status --porcelain 2>/dev/null)"; then
@@ -187,7 +192,7 @@ BENCHMARK_HOME="$BENCHMARK_DIR/Home"
 # installed app's preferences and ServiceManagement registration. Only results
 # are retained; build output is shown only when the build fails.
 make -s -C "$ROOT_DIR" app BUILD_DIR="$BENCHMARK_DIR/Build" \
-  BUNDLE_ID=dev.hyunseop.MenuPulse.Benchmark >"$BENCHMARK_DIR/build.log" 2>&1 || {
+  BUNDLE_ID="$BENCHMARK_BUNDLE_ID" >"$BENCHMARK_DIR/build.log" 2>&1 || {
   cat "$BENCHMARK_DIR/build.log" >&2
   fail "Building Menu Pulse failed."
 }

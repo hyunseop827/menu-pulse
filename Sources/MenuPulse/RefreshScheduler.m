@@ -4,6 +4,11 @@
 
 const NSTimeInterval MPRefreshSchedulerNoPendingDelay = DBL_MAX;
 
+// A disarmed timer waits this long. Core Foundation recommends one repeating
+// timer with a very long interval, moved with CFRunLoopTimerSetNextFireDate,
+// for a timer that fires at varying times.
+static const CFTimeInterval MPRefreshTimerIdleInterval = 10.0 * 365.0 * 24.0 * 60.0 * 60.0;
+
 @interface MPSystemMonotonicClock : NSObject <MPMonotonicClock>
 @end
 
@@ -18,7 +23,7 @@ const NSTimeInterval MPRefreshSchedulerNoPendingDelay = DBL_MAX;
 @interface MPRefreshScheduler ()
 @property(nonatomic, strong) id<MPMonotonicClock> clock;
 @property(nonatomic, copy) MPRefreshDueHandler dueHandler;
-@property(nonatomic, strong) dispatch_source_t timer;
+@property(nonatomic, assign) CFRunLoopTimerRef timer;
 @property(nonatomic, readwrite, getter=isRunning) BOOL running;
 @property(nonatomic, getter=isTimerArmed) BOOL timerArmed;
 @property(nonatomic) NSTimeInterval lastCPUTime;
@@ -33,13 +38,10 @@ const NSTimeInterval MPRefreshSchedulerNoPendingDelay = DBL_MAX;
 @implementation MPRefreshScheduler
 
 - (instancetype)initWithDueHandler:(MPRefreshDueHandler)dueHandler {
-    return [self initWithClock:[[MPSystemMonotonicClock alloc] init]
-                callbackQueue:dispatch_get_main_queue()
-                   dueHandler:dueHandler];
+    return [self initWithClock:[[MPSystemMonotonicClock alloc] init] dueHandler:dueHandler];
 }
 
 - (instancetype)initWithClock:(id<MPMonotonicClock>)clock
-                 callbackQueue:(dispatch_queue_t)callbackQueue
                     dueHandler:(MPRefreshDueHandler)dueHandler {
     self = [super init];
     if (self) {
@@ -56,22 +58,39 @@ const NSTimeInterval MPRefreshSchedulerNoPendingDelay = DBL_MAX;
         _lastDiskTime = NAN;
         _temperatureDeferredUntil = NAN;
 
-        _timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, callbackQueue);
+        // A run loop timer in the common modes, not a timer on the main
+        // dispatch queue: that queue delivers nothing while one of its blocks
+        // runs a modal alert, which is how Sparkle shows "You're up to date".
         __weak typeof(self) weakSelf = self;
-        dispatch_source_set_event_handler(_timer, ^{
-            [weakSelf processDueMetrics];
-        });
-        dispatch_source_set_timer(_timer,
-                                  DISPATCH_TIME_FOREVER,
-                                  DISPATCH_TIME_FOREVER,
-                                  0);
-        dispatch_activate(_timer);
+        _timer = CFRunLoopTimerCreateWithHandler(
+            kCFAllocatorDefault,
+            CFAbsoluteTimeGetCurrent() + MPRefreshTimerIdleInterval,
+            MPRefreshTimerIdleInterval,
+            0,
+            0,
+            ^(CFRunLoopTimerRef timer) {
+                (void)timer;
+                [weakSelf timerDidFire];
+            }
+        );
+        CFRunLoopAddTimer(CFRunLoopGetMain(), _timer, kCFRunLoopCommonModes);
     }
     return self;
 }
 
 - (void)dealloc {
-    dispatch_source_cancel(_timer);
+    if (_timer) {
+        CFRunLoopTimerInvalidate(_timer);
+        CFRelease(_timer);
+    }
+}
+
+- (void)timerDidFire {
+    // Stopping moves the timer far away instead of removing it, so only a
+    // running scheduler samples when it fires.
+    if (self.running) {
+        [self processDueMetrics];
+    }
 }
 
 - (void)setActiveMetrics:(MPRefreshMetric)activeMetrics {
@@ -411,21 +430,16 @@ const NSTimeInterval MPRefreshSchedulerNoPendingDelay = DBL_MAX;
         return;
     }
 
-    NSTimeInterval leeway = [self.class leewayForDelay:delay];
-    uint64_t delayNanoseconds = (uint64_t)llround(delay * (NSTimeInterval)NSEC_PER_SEC);
-    uint64_t leewayNanoseconds = (uint64_t)llround(leeway * (NSTimeInterval)NSEC_PER_SEC);
-    dispatch_source_set_timer(self.timer,
-                              dispatch_time(DISPATCH_TIME_NOW, (int64_t)delayNanoseconds),
-                              DISPATCH_TIME_FOREVER,
-                              leewayNanoseconds);
+    // The tolerance lets macOS group this wake-up with others. It applies to
+    // the fire date set after it.
+    CFRunLoopTimerSetTolerance(self.timer, [self.class leewayForDelay:delay]);
+    CFRunLoopTimerSetNextFireDate(self.timer, CFAbsoluteTimeGetCurrent() + delay);
     self.timerArmed = YES;
 }
 
 - (void)disarmTimer {
-    dispatch_source_set_timer(self.timer,
-                              DISPATCH_TIME_FOREVER,
-                              DISPATCH_TIME_FOREVER,
-                              0);
+    CFRunLoopTimerSetNextFireDate(self.timer,
+                                  CFAbsoluteTimeGetCurrent() + MPRefreshTimerIdleInterval);
     self.timerArmed = NO;
 }
 
