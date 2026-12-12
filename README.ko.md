@@ -75,15 +75,20 @@ TEMP는 섭씨와 화씨를 지원하며 앱에서 읽을 수 있는 부품 센�
 - Objective-C/AppKit 네이티브 앱; Electron, 웹뷰, 그래프, Dock 아이콘 없음
 - 타이머 하나로 활성화한 지표만 조회하며 화면이 꺼져 있거나 다른 사용자 세션이 활성화된 동안 정기 조회 중단
 - 계정과 사용 추적 없음. 오류 보고 SDK, 기록, 지표 로그도 없음
-- 인터넷은 업데이트 확인에만 씀. 실행 중 하루 한 번, 그리고 **Check for Updates…**를 누를 때 GitHub에서 최신 릴리스의 업데이트 목록(`appcast.xml`)을 읽으며, Mac이나 측정값에 관한 정보는 보내지 않음
+- 인터넷은 업데이트 확인에만 씀. 실행 중 하루 한 번, 그리고 **Check for Updates…**를 누를 때 GitHub에서 최신 릴리스의 업데이트 목록(`appcast.xml`)을 읽음. 요청에는 앱 이름과 버전, Sparkle 버전, 그리고 macOS를 거치는 다른 요청과 마찬가지로 언어 설정이 들어가며, 그 밖에 Mac에 관한 정보나 측정값은 보내지 않음
 - 새 버전은 설치를 선택할 때만 GitHub에서 내려받으며, 열기 전에 앱 안의 서명 키(EdDSA)로 확인함. 업데이트는 [Sparkle](https://sparkle-project.org)이 처리함
-- 표시 설정, 갱신 주기, 온도 단위, 설정창과 메뉴바 항목 위치, 로그인 질문 완료 여부만 저장. Sparkle은 앱 설정에 약간의 상태(마지막 확인 시각, 건너뛴 버전, 창 위치)를 저장함
+- 앱 설정에는 표시 설정, 갱신 주기, 온도 단위, 설정창과 메뉴바 항목 위치, 로그인 질문 완료 여부만 저장. Sparkle도 같은 곳에 약간의 상태(마지막 확인 시각, 건너뛴 버전, 창 위치)를 저장함
+- GitHub는 업데이트 확인에 자체 쿠키를 붙여 응답함. macOS가 이 쿠키와 작은 응답 캐시를 앱 몫으로 `~/Library/HTTPStorages`와 `~/Library/Caches`에 보관하고, 이후 확인 때 쿠키를 GitHub에 다시 보냄. Menu Pulse는 이 파일들을 읽거나 사용하지 않으며, 지우는 방법은 [삭제](#삭제)에 있음
 
 자원 사용량은 Mac 기종, macOS 버전, 활성화한 지표와 갱신 주기에 따라 달라집니다. TEMP 1초 설정은 센서 조회가 가장 많으므로 짧게 확인할 때 사용하는 것이 좋습니다. 특정 체크아웃의 측정 조건과 결과를 남기려면 [벤치마크](#벤치마크)를 참고하세요.
 
 ## 삭제
 
-설정창에서 **Open at login**을 끄고 **Quit**을 누른 뒤, `/Applications/Menu Pulse.app`을 휴지통으로 옮깁니다. 저장된 설정까지 지우려면 종료한 뒤 `defaults delete dev.hyunseop.MenuPulse`를 실행합니다.
+설정창에서 **Open at login**을 끄고 **Quit**을 누른 뒤, `/Applications/Menu Pulse.app`을 휴지통으로 옮깁니다. 저장된 설정까지 지우려면 종료한 뒤 `defaults delete dev.hyunseop.MenuPulse`를 실행합니다. 업데이트 확인이 남긴 파일(GitHub 쿠키와 작은 네트워크 캐시)까지 지우려면 다음도 실행합니다.
+
+```zsh
+rm -rf ~/Library/HTTPStorages/dev.hyunseop.MenuPulse ~/Library/HTTPStorages/dev.hyunseop.MenuPulse.binarycookies ~/Library/Caches/dev.hyunseop.MenuPulse
+```
 
 ## 개발
 

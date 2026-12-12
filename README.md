@@ -75,15 +75,20 @@ The menu bar item and the Settings window follow the system appearance, light or
 - Native Objective-C/AppKit; no Electron, web view, chart, or Dock icon
 - One timer reads only enabled metrics; periodic reads pause while displays are asleep or another user's session is active
 - No accounts and no usage tracking; no crash-reporting SDK, history, or metric log
-- The only thing the app uses the internet for is the update check. Once a day while it is running, and when you choose **Check for Updates…**, it reads the latest release's list of updates (`appcast.xml`) from GitHub. Nothing about your Mac or its readings is sent
+- The only thing the app uses the internet for is the update check. Once a day while it is running, and when you choose **Check for Updates…**, it reads the latest release's list of updates (`appcast.xml`) from GitHub. The request names the app, its version and Sparkle's version and, like other requests made through macOS, your language setting; nothing else about your Mac and nothing about its readings is sent
 - The new version is downloaded from GitHub only when you choose to install it, and it is checked against the signing key (EdDSA) inside the app before it is opened. Updates are handled by [Sparkle](https://sparkle-project.org)
-- Stores only display choices, refresh intervals, temperature unit, the Settings window and menu bar item positions, and the one-time login prompt marker. Sparkle keeps a little state in the app's preferences (when it last checked, a skipped version, window positions)
+- In its settings, Menu Pulse stores only display choices, refresh intervals, temperature unit, the Settings window and menu bar item positions, and the one-time login prompt marker. Sparkle keeps a little state there too (when it last checked, a skipped version, window positions)
+- GitHub answers the update check with cookies of its own. macOS keeps them for the app, together with a small cache of the answer, in `~/Library/HTTPStorages` and `~/Library/Caches`, and returns the cookies to GitHub on later checks. Menu Pulse does not read or use them; [Removal](#removal) shows how to delete them
 
 Resource use depends on your Mac, macOS version, enabled metrics, and refresh intervals. The 1-second TEMP option performs the most sensor work and is best used for short checks. See [Benchmark](#benchmark) to measure a specific checkout with its test conditions recorded.
 
 ## Removal
 
-Turn off **Open at login** in Settings, click **Quit**, then move `/Applications/Menu Pulse.app` to Trash. To also remove saved settings, run `defaults delete dev.hyunseop.MenuPulse` after quitting.
+Turn off **Open at login** in Settings, click **Quit**, then move `/Applications/Menu Pulse.app` to Trash. To also remove saved settings, run `defaults delete dev.hyunseop.MenuPulse` after quitting. To also remove what update checks left behind (GitHub's cookies and a small network cache), run:
+
+```zsh
+rm -rf ~/Library/HTTPStorages/dev.hyunseop.MenuPulse ~/Library/HTTPStorages/dev.hyunseop.MenuPulse.binarycookies ~/Library/Caches/dev.hyunseop.MenuPulse
+```
 
 ## Development
 

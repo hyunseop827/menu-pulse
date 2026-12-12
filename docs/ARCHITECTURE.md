@@ -78,8 +78,9 @@ left by v1.0 with the modern login item; that check runs synchronously.
 ## Updates
 
 Sparkle 2 checks `appcast.xml` from the latest GitHub release once a day and
-when the user clicks **Check for Updates…**; the app makes no other network
-requests. Sparkle starts in `applicationDidFinishLaunching:`, and only when
+when the user clicks **Check for Updates…**; apart from downloading an update
+the user chose to install, the app makes no other network requests. Sparkle
+starts in `applicationDidFinishLaunching:`, and only when
 Info.plist names a feed and an EdDSA public key Sparkle can decode
 (`MPUpdaterConfigurationCanStart`); a build without one (such as the
 placeholder key) leaves updates off without an alert. The Settings button is disabled until Sparkle starts and while
@@ -120,6 +121,16 @@ flags, three refresh intervals, the temperature unit, whether the first-launch
 prompt was answered, and positions saved by AppKit for the Settings window and
 the menu bar item. Sparkle adds its own keys there, such as the time of the
 last update check. The app keeps no history.
+
+Update checks leave a few more files, written by macOS rather than by the app.
+Sparkle downloads in the app's own process (its XPC services are removed) with
+a default `NSURLSession`, which uses the process's shared cookie store and URL
+cache. GitHub sets cookies on the feed request, so they are kept in
+`~/Library/HTTPStorages/dev.hyunseop.MenuPulse.binarycookies` and sent back on
+later checks. `~/Library/HTTPStorages/dev.hyunseop.MenuPulse/` holds the
+system's own HTTP state, and `~/Library/Caches/dev.hyunseop.MenuPulse/` the URL
+cache and, while an update is being installed, Sparkle's download. Nothing in
+the app reads these files, and `defaults delete` does not remove them.
 
 ## Build and release
 
